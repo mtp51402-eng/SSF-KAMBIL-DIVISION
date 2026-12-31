@@ -107,3 +107,11 @@ textarea{resize:vertical;min-height:70px;}
 .tabs{display:flex;gap:6px;margin-bottom:12px;overflow-x:auto;}
 .tabs button{white-space:nowrap;padding:7px 13px;border-radius:999px;border:1.5px solid var(--line);background:#fff;font-size:12.5px;font-weight:700;color:var(--muted);}
 .tabs button.on{background:var(--ink);color:#fff;border-color:var(--ink);}
+
+/* persistent status dot-strip (program history, per unit/sector) */
+.dot-strip{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px;align-items:center;}
+.dot-strip .dlabel{font-size:11px;color:var(--muted);margin-right:2px;}
+.dot{width:14px;height:14px;border-radius:50%;flex:none;border:1.5px solid rgba(0,0,0,.05);}
+.dot.done{background:var(--ok);}
+.dot.danger{background:var(--danger);animation:pulse 1.6s infinite;}
+.dot.pending{background:#e3c88a;}
