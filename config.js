@@ -1,8 +1,10 @@
 /* SSF KAMBIL DIVISION — shared Firebase config.
-   Same project used by the other CV apps (cv-game-fa1cb); a new, separate
-   root path ("ssf_kambil") keeps this app's data apart from the others. */
+   Dedicated Firebase project for this app (copied/renamed from an earlier
+   project). Root path "ssf_kambil" keeps this app's data in its own place
+   within that project's database. */
 const CFG = {
-  DB_URL: "https://cv-game-fa1cb-default-rtdb.asia-southeast1.firebasedatabase.app",
+  DB_URL: "https://swanthanam-253da-default-rtdb.asia-southeast1.firebasedatabase.app",
+  API_KEY: "AIzaSyDxp-sTGaDq5ya6l22UkBhI4UMGW_F2MlE", // not currently used by app.js (data read/write goes via the open REST rules below), kept here for reference
   ROOT: "ssf_kambil",
   ORG_NAME: "SSF KAMBIL DIVISION",
   // Admin login is a single email + password pair, checked locally (cyrb53 hash

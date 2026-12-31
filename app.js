@@ -87,7 +87,10 @@ async function fbPatch(path,data){
 }
 
 /* ---------------- state ---------------- */
+const SEED_CATEGORIES = ["Common","QD","GD","Wefi","Smart","Smile","Campus","Da'awa","Hs"];
 function defaultState(){
+  const categories={};
+  SEED_CATEGORIES.forEach(name=>{ categories[uid()]={name}; });
   return {
     v:1,
     adminHash: (CFG.ADMIN_HASH && CFG.ADMIN_HASH!==0) ? CFG.ADMIN_HASH : 0,
@@ -95,9 +98,10 @@ function defaultState(){
     committee:{ division:{} },      // division: { id: {name,role,phone,code} }
     sectors:{},                     // sectorId: {name,order,committee:{id:{...}}}
     units:{},                       // unitId: {sectorId,name,order,committee:{id:{...}}}
-    programs:{},                    // programId: {title,desc,scope,sectorId,startDate,endDate,createdAt,createdBy,completions:{unitId:{date,note,attendance,markedBy}}}
+    programs:{},                    // programId: {title,desc,category,scope,sectorId,startDate,endDate,createdAt,createdBy,completions:{unitId:{date,note,attendance,markedBy}}}
+    categories,                     // catId: {name}
     secretariat:{ division:{}, sector:{}, unit:{} },
-    executive:{ division:{}, sector:{} },
+    executive:{ division:{}, sector:{}, unit:{} },
   };
 }
 let S = null; // live state
@@ -112,7 +116,10 @@ async function loadState(){
   for(const k in d){ if(!(k in S)) S[k]=d[k]; }
   if(!S.committee) S.committee={division:{}};
   if(!S.secretariat) S.secretariat={division:{},sector:{},unit:{}};
-  if(!S.executive) S.executive={division:{},sector:{}};
+  if(!S.executive) S.executive={division:{},sector:{},unit:{}};
+  if(!S.executive.unit) S.executive.unit={};
+  if(!S.categories) S.categories={};
+  if(Object.keys(S.categories).length===0) SEED_CATEGORIES.forEach(name=>{ S.categories[uid()]={name}; });
 }
 async function saveState(){ await idbSet('state', S); }
 
@@ -122,7 +129,10 @@ async function pullAll(){
     S = Object.assign(defaultState(), remote);
     if(!S.committee) S.committee={division:{}};
     if(!S.secretariat) S.secretariat={division:{},sector:{},unit:{}};
-    if(!S.executive) S.executive={division:{},sector:{}};
+    if(!S.executive) S.executive={division:{},sector:{},unit:{}};
+    if(!S.executive.unit) S.executive.unit={};
+    if(!S.categories) S.categories={};
+    if(Object.keys(S.categories).length===0) SEED_CATEGORIES.forEach(name=>{ S.categories[uid()]={name}; });
     await saveState();
   }
 }
@@ -349,6 +359,30 @@ function programStatusForUnit(p,unitId){
   const overdue = todayISO() > p.endDate;
   return overdue ? 'danger' : 'pending';
 }
+/* Persistent status history: one dot per program that ever targeted this
+   unit/sector, in chronological order. A dot never disappears or gets
+   overwritten — done ones stay green, undone-and-overdue ones stay red
+   (pulsing) even after a newer program has started, and two programs
+   running at the same time each still get their own separate dot. */
+function programsTargetingUnit(unitId){
+  const u=S.units[unitId]; if(!u) return [];
+  return Object.values(S.programs)
+    .filter(p=>p.scope==='allUnits' && p.sectorId===u.sectorId)
+    .sort((a,b)=>(a.startDate||'').localeCompare(b.startDate||'') || (a.createdAt||0)-(b.createdAt||0));
+}
+function programsTargetingSectorOnly(sectorId){
+  return Object.values(S.programs)
+    .filter(p=>p.scope==='sector' && p.sectorId===sectorId)
+    .sort((a,b)=>(a.startDate||'').localeCompare(b.startDate||'') || (a.createdAt||0)-(b.createdAt||0));
+}
+function dotStripHtml(progs, key){
+  if(!progs.length) return '';
+  return `<div class="dot-strip"><span class="dlabel">പദ്ധതി ചരിത്രം:</span>${progs.map(p=>{
+    const st = programStatusForUnit(p, key);
+    const title = `${p.title} (${fmtDate(p.startDate)} → ${fmtDate(p.endDate)})`;
+    return `<span class="dot ${st}" title="${esc(title)}"></span>`;
+  }).join('')}</div>`;
+}
 function homeView(){
   const scope=SESSION.scope;
   let alerts=[];
@@ -445,6 +479,7 @@ function hierarchyView(){
         </div>`:''}
       </div>
       <div class="small muted" style="margin:6px 0">ഭാരവാഹികൾ: ${Object.keys(sec.committee||{}).length} · യൂണിറ്റുകൾ: ${units.length}</div>
+      ${dotStripHtml(programsTargetingSectorOnly(sid), '__sector__')}
       <details><summary class="small" style="cursor:pointer;color:var(--accent2);font-weight:700">സെക്ടർ കമ്മിറ്റി കാണുക</summary>
         <div style="margin-top:8px">${committeeListHtml(sec.committee,'sector',editable,'add-member',{level:'sector',sectorId:sid})}</div>
       </details>
@@ -458,6 +493,7 @@ function hierarchyView(){
                 ${editable? `<button class="btn btn-sm btn-danger" data-action="del-unit" data-id="${uid_}">നീക്കം</button>`:''}
               </div>`:''}
             </div>
+            ${dotStripHtml(programsTargetingUnit(uid_), uid_)}
             <details><summary class="small" style="cursor:pointer;color:var(--accent2);font-weight:700">യൂണിറ്റ് കമ്മിറ്റി (${Object.keys(u.committee||{}).length})</summary>
               <div style="margin-top:8px">${committeeListHtml(u.committee,'unit',ue,'add-member',{level:'unit',sectorId:sid,unitId:uid_})}</div>
             </details>
@@ -579,6 +615,7 @@ function programsView(){
     }
     return `<div class="card" data-action="open-program" data-id="${p.id}" style="cursor:pointer">
       <div class="row"><h3>${esc(p.title)}</h3>${statusChip}</div>
+      ${p.category? `<span class="chip gold" style="margin-bottom:4px">${esc(p.category)}</span>`:''}
       <div class="small muted">${esc(sec?sec.name:'?')} · ${p.scope==='allUnits'?'എല്ലാ യൂണിറ്റുകളും':'സെക്ടർ മാത്രം'}</div>
       <div class="small muted">${fmtDate(p.startDate)} → ${fmtDate(p.endDate)}</div>
       ${p.scope==='allUnits'? `<div class="small" style="margin-top:4px">പൂർത്തിയാക്കിയത്: ${doneCount}/${totalCount}</div>`:''}
@@ -586,10 +623,24 @@ function programsView(){
   }).join('')}
   `;
 }
+function categoryNames(){
+  return Object.keys(S.categories).map(id=>S.categories[id].name).sort((a,b)=>a.localeCompare(b,'ml'));
+}
+function categorySuggestionsHtml(filterText){
+  const all=categoryNames();
+  const f=(filterText||'').trim().toLowerCase();
+  const matches = f? all.filter(n=>n.toLowerCase().includes(f)) : all;
+  if(matches.length===0) return `<div class="small muted" style="padding:6px 2px">${f? 'പുതിയ കാറ്റഗറി ആയി ചേർക്കും':'ഇതുവരെ കാറ്റഗറികൾ ഒന്നും ചേർത്തിട്ടില്ല'}</div>`;
+  return matches.map(n=>`<button type="button" class="chip" style="margin:3px 4px 3px 0;cursor:pointer" data-action="pick-category" data-name="${esc(n)}">${esc(n)}</button>`).join('');
+}
 function programFormModal(){
   const sIds=visibleSectorIds();
   openModal('പുതിയ പദ്ധതി', `
     <div class="field"><label>പദ്ധതിയുടെ പേര്</label><input class="input" id="pTitle"></div>
+    <div class="field"><label>കാറ്റഗറി (വിഷയം)</label>
+      <input class="input" id="pCategory" placeholder="ഉദാ: വിദ്യാഭ്യാസപരം, കലാസാഹിത്യം..." autocomplete="off">
+      <div id="pCategorySuggestions" class="pill-grid" style="margin-top:6px">${categorySuggestionsHtml('')}</div>
+    </div>
     <div class="field"><label>സെക്ടർ</label><select class="select" id="pSector">
       ${sIds.map(sid=>`<option value="${sid}">${esc(S.sectors[sid].name)}</option>`).join('')}
     </select></div>
@@ -602,20 +653,41 @@ function programFormModal(){
       <div class="field" style="flex:1"><label>അവസാന തീയതി</label><input class="input" type="date" id="pEnd" value="${todayISO()}"></div>
     </div>
     <div class="field"><label>എങ്ങനെ നടപ്പിലാക്കണം (വിവരണം)</label><textarea id="pDesc"></textarea></div>
-    <button class="btn btn-primary" data-action="save-program">സേവ് ചെയ്യുക</button>
-  `);
+    <button class="btn btn-primary" data-action="save-program">പ്രസിദ്ധീകരിക്കുക</button>
+  `, {onMount:(root)=>{
+    const inp = root.querySelector('#pCategory');
+    inp.addEventListener('input', ()=>{
+      root.querySelector('#pCategorySuggestions').innerHTML = categorySuggestionsHtml(inp.value);
+    });
+  }});
+}
+function pickCategory(name){
+  const inp=document.getElementById('pCategory');
+  if(inp) inp.value=name;
+  document.getElementById('pCategorySuggestions').innerHTML = categorySuggestionsHtml(name);
+}
+function ensureCategory(name){
+  name=(name||'').trim();
+  if(!name) return '';
+  const existing = Object.keys(S.categories).find(id=>S.categories[id].name.toLowerCase()===name.toLowerCase());
+  if(existing) return S.categories[existing].name;
+  const id=uid();
+  S.categories[id]={name};
+  return name;
 }
 function saveProgram(){
   const title=document.getElementById('pTitle').value.trim();
+  const categoryRaw=document.getElementById('pCategory').value.trim();
   const sectorId=document.getElementById('pSector').value;
   const scope=document.getElementById('pScope').value;
   const startDate=document.getElementById('pStart').value;
   const endDate=document.getElementById('pEnd').value;
   const desc=document.getElementById('pDesc').value.trim();
   if(!title||!sectorId||!startDate||!endDate){toast('എല്ലാ വിവരങ്ങളും നൽകുക');return;}
+  const category = ensureCategory(categoryRaw);
   const id=uid();
-  S.programs[id]={id,title,desc,scope,sectorId,startDate,endDate,createdAt:Date.now(),createdBy:SESSION.name,completions:{}};
-  pushSoon(); closeModal(); UI.tab='programs'; render(); toast('പദ്ധതി ചേർത്തു');
+  S.programs[id]={id,title,category,desc,scope,sectorId,startDate,endDate,createdAt:Date.now(),createdBy:SESSION.name,completions:{}};
+  pushSoon(); closeModal(); UI.tab='programs'; render(); toast('പദ്ധതി പ്രസിദ്ധീകരിച്ചു');
 }
 function programDetailView(pid){
   const p=S.programs[pid];
@@ -641,6 +713,7 @@ function programDetailView(pid){
   }
   return `<div class="topbar"><button class="iconbtn" data-action="back-program">←</button><h2 style="font-size:16px">${esc(p.title)}</h2><span></span></div>
   <div class="card">
+    ${p.category? `<span class="chip gold" style="margin-bottom:6px">${esc(p.category)}</span>`:''}
     <div class="small muted">${esc(sec?sec.name:'')} · ${fmtDate(p.startDate)} → ${fmtDate(p.endDate)}</div>
     ${p.desc? `<p class="small" style="margin-top:8px">${esc(p.desc)}</p>`:''}
   </div>
@@ -685,15 +758,18 @@ function meetingsView(){
     });
     Object.keys(S.units).forEach(uid_=>{
       cards.push({key:'secretariat|unit|'+uid_,label:S.units[uid_].name+' സെക്രട്ടറിയേറ്റ്'});
+      cards.push({key:'executive|unit|'+uid_,label:S.units[uid_].name+' എക്സിക്യൂട്ടീവ്'});
     });
   } else if(scope==='sector'){
     cards.push({key:'secretariat|sector|'+SESSION.sectorId,label:'സെക്ടർ സെക്രട്ടറിയേറ്റ്'});
     cards.push({key:'executive|sector|'+SESSION.sectorId,label:'സെക്ടർ എക്സിക്യൂട്ടീവ്'});
     Object.keys(S.units).filter(id=>S.units[id].sectorId===SESSION.sectorId).forEach(uid_=>{
       cards.push({key:'secretariat|unit|'+uid_,label:S.units[uid_].name+' സെക്രട്ടറിയേറ്റ്'});
+      cards.push({key:'executive|unit|'+uid_,label:S.units[uid_].name+' എക്സിക്യൂട്ടീവ്'});
     });
   } else if(scope==='unit'){
     cards.push({key:'secretariat|unit|'+SESSION.unitId,label:'യൂണിറ്റ് സെക്രട്ടറിയേറ്റ്'});
+    cards.push({key:'executive|unit|'+SESSION.unitId,label:'യൂണിറ്റ് എക്സിക്യൂട്ടീവ്'});
   }
   return `${topbar('യോഗങ്ങൾ')}
   ${cards.map(c=>{
@@ -712,6 +788,7 @@ function meetingBucket(key){
   } else {
     if(parts[1]==='division') return S.executive.division;
     if(parts[1]==='sector') return S.executive.sector[parts[2]] = S.executive.sector[parts[2]]||{};
+    if(parts[1]==='unit') return S.executive.unit[parts[2]] = S.executive.unit[parts[2]]||{};
   }
   return {};
 }
@@ -849,6 +926,7 @@ function wire(){
       case 'del-unit': delUnit(t.getAttribute('data-id')); break;
 
       case 'add-program': programFormModal(); break;
+      case 'pick-category': pickCategory(t.getAttribute('data-name')); break;
       case 'save-program': saveProgram(); break;
       case 'open-program': UI.view='detail'; UI.programId=t.getAttribute('data-id'); render(); break;
       case 'back-program': UI.view=null; UI.programId=null; render(); break;

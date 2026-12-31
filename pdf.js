@@ -145,7 +145,7 @@ function buildProgramsReport(state){
     g.fillStyle='#101233'; g.font='700 19px '+FONT;
     g.fillText(p.title, MARGIN, y);
     g.fillStyle='#6b7090'; g.font='400 14px '+FONT;
-    g.fillText(`${sec?sec.name:'?'} · ${p.startDate} → ${p.endDate}`, MARGIN, y+24);
+    g.fillText(`${p.category?p.category+' · ':''}${sec?sec.name:'?'} · ${p.startDate} → ${p.endDate}`, MARGIN, y+24);
     y+=50;
     g.fillStyle='#1b1e4d'; g.font='400 14px '+FONT;
     if(p.scope==='allUnits'){
