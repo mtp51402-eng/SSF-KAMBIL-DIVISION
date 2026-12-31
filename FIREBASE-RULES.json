@@ -1,0 +1,8 @@
+{
+  "rules": {
+    "ssf_kambil": {
+      ".read": true,
+      ".write": true
+    }
+  }
+}
