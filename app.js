@@ -380,7 +380,7 @@ async function doLoginAdmin(){
     openModal('അഡ്മിൻ ആദ്യമായി സജ്ജമാക്കുക', `
       <p class="small muted">ഇതാദ്യമായാണ് അഡ്മിൻ ലോഗിൻ സജ്ജമാക്കുന്നത്. ഇമെയിലും പാസ്‌വേഡും സെറ്റ് ചെയ്യുക.</p>
       <div class="field"><label>ഇമെയിൽ</label><input class="input" id="setEmail" type="email" value="${esc(email)}"></div>
-      <div class="field"><label>പാസ്‌വേഡ് (കുറഞ്ഞത് 6 അക്ഷരം)</label><input class="input" id="setPass" type="password"></div>
+      <div class="field"><label>പാസ്‌വേഡ് (കുറഞ്ഞത് 8 അക്ഷരം)</label><input class="input" id="setPass" type="password"></div>
       <button class="btn btn-primary" data-action="confirm-set-admin">സേവ് ചെയ്യുക & ലോഗിൻ</button>
     `);
     return;
@@ -393,7 +393,7 @@ async function doLoginAdmin(){
 function confirmSetAdmin(){
   const email=document.getElementById('setEmail').value.trim();
   const pass=document.getElementById('setPass').value;
-  if(!email || pass.length<6){ toast('ഇമെയിലും 6+ അക്ഷര പാസ്‌വേഡും നൽകുക'); return; }
+  if(!email || pass.length<8){ toast('ഇമെയിലും 8+ അക്ഷര പാസ്‌വേഡും നൽകുക'); return; }
   S.adminEmail=email;
   S.adminHash=cyrb53(email.toLowerCase()+'|'+pass);
   pushSoon();
@@ -844,28 +844,29 @@ function categorySuggestionsHtml(filterText){
   if(matches.length===0) return `<div class="small muted" style="padding:6px 2px">${f? 'പുതിയ കാറ്റഗറി ആയി ചേർക്കും':'ഇതുവരെ കാറ്റഗറികൾ ഒന്നും ചേർത്തിട്ടില്ല'}</div>`;
   return matches.map(n=>`<button type="button" class="chip" style="margin:3px 4px 3px 0;cursor:pointer" data-action="pick-category" data-name="${esc(n)}">${esc(n)}</button>`).join('');
 }
-function programFormModal(){
+function programFormModal(existing){
   const sIds=visibleSectorIds();
-  openModal('പുതിയ പദ്ധതി', `
-    <div class="field"><label>പദ്ധതിയുടെ പേര്</label><input class="input" id="pTitle"></div>
+  const sectorSelVal = existing? (existing.allSectors?'ALL':existing.sectorId) : '';
+  openModal(existing?'പദ്ധതി തിരുത്തുക':'പുതിയ പദ്ധതി', `
+    <div class="field"><label>പദ്ധതിയുടെ പേര്</label><input class="input" id="pTitle" value="${esc(existing?existing.title:'')}"></div>
     <div class="field"><label>കാറ്റഗറി (വിഷയം)</label>
-      <input class="input" id="pCategory" placeholder="ഉദാ: വിദ്യാഭ്യാസപരം, കലാസാഹിത്യം..." autocomplete="off">
+      <input class="input" id="pCategory" placeholder="ഉദാ: വിദ്യാഭ്യാസപരം, കലാസാഹിത്യം..." autocomplete="off" value="${esc(existing?existing.category||'':'')}">
       <div id="pCategorySuggestions" class="pill-grid" style="margin-top:6px">${categorySuggestionsHtml('')}</div>
     </div>
     <div class="field"><label>സെക്ടർ</label><select class="select" id="pSector">
-      ${sIds.length>1? `<option value="ALL">★ എല്ലാ സെക്ടറുകളും</option>`:''}
-      ${sIds.map(sid=>`<option value="${sid}">${esc(S.sectors[sid].name)}</option>`).join('')}
+      ${sIds.length>1? `<option value="ALL" ${sectorSelVal==='ALL'?'selected':''}>★ എല്ലാ സെക്ടറുകളും</option>`:''}
+      ${sIds.map(sid=>`<option value="${sid}" ${sectorSelVal===sid?'selected':''}>${esc(S.sectors[sid].name)}</option>`).join('')}
     </select></div>
     <div class="field"><label>പരിധി</label><select class="select" id="pScope">
-      <option value="allUnits">തിരഞ്ഞെടുത്ത സെക്ടറി(ന്റെ/കളു)ടെ എല്ലാ യൂണിറ്റുകളും</option>
-      <option value="sector">സെക്ടർ തലത്തിൽ മാത്രം</option>
+      <option value="allUnits" ${existing&&existing.scope==='allUnits'?'selected':''}>തിരഞ്ഞെടുത്ത സെക്ടറി(ന്റെ/കളു)ടെ എല്ലാ യൂണിറ്റുകളും</option>
+      <option value="sector" ${existing&&existing.scope==='sector'?'selected':''}>സെക്ടർ തലത്തിൽ മാത്രം</option>
     </select></div>
     <div class="row">
-      <div class="field" style="flex:1"><label>തുടങ്ങുന്ന തീയതി</label><input class="input" type="date" id="pStart" value="${todayISO()}"></div>
-      <div class="field" style="flex:1"><label>അവസാന തീയതി</label><input class="input" type="date" id="pEnd" value="${todayISO()}"></div>
+      <div class="field" style="flex:1"><label>തുടങ്ങുന്ന തീയതി</label><input class="input" type="date" id="pStart" value="${existing?existing.startDate:todayISO()}"></div>
+      <div class="field" style="flex:1"><label>അവസാന തീയതി</label><input class="input" type="date" id="pEnd" value="${existing?existing.endDate:todayISO()}"></div>
     </div>
-    <div class="field"><label>എങ്ങനെ നടപ്പിലാക്കണം (വിവരണം)</label><textarea id="pDesc"></textarea></div>
-    <button class="btn btn-primary" data-action="save-program">പ്രസിദ്ധീകരിക്കുക</button>
+    <div class="field"><label>എങ്ങനെ നടപ്പിലാക്കണം (വിവരണം)</label><textarea id="pDesc">${esc(existing?existing.desc||'':'')}</textarea></div>
+    <button class="btn btn-primary" data-action="save-program" data-pid="${existing?existing.id:''}">${existing?'അപ്ഡേറ്റ് ചെയ്യുക':'പ്രസിദ്ധീകരിക്കുക'}</button>
   `, {onMount:(root)=>{
     const inp = root.querySelector('#pCategory');
     inp.addEventListener('input', ()=>{
@@ -887,7 +888,7 @@ function ensureCategory(name){
   S.categories[id]={name};
   return name;
 }
-function saveProgram(){
+function saveProgram(existingId){
   const title=document.getElementById('pTitle').value.trim();
   const categoryRaw=document.getElementById('pCategory').value.trim();
   const sectorSel=document.getElementById('pSector').value;
@@ -899,9 +900,20 @@ function saveProgram(){
   const desc=document.getElementById('pDesc').value.trim();
   if(!title||!sectorSel||!startDate||!endDate){toast('എല്ലാ വിവരങ്ങളും നൽകുക');return;}
   const category = ensureCategory(categoryRaw);
-  const id=uid();
-  S.programs[id]={id,title,category,desc,scope,sectorId,allSectors,startDate,endDate,createdAt:Date.now(),createdBy:SESSION.name,completions:{}};
-  pushSoon(); closeModal(); UI.tab='programs'; render(); toast('പദ്ധതി പ്രസിദ്ധീകരിച്ചു');
+  if(existingId && S.programs[existingId]){
+    const p=S.programs[existingId];
+    Object.assign(p,{title,category,desc,scope,sectorId,allSectors,startDate,endDate});
+    pushSoon(); closeModal(); UI.tab='programs'; UI.view=null; render(); toast('പദ്ധതി അപ്ഡേറ്റ് ചെയ്തു');
+  } else {
+    const id=uid();
+    S.programs[id]={id,title,category,desc,scope,sectorId,allSectors,startDate,endDate,createdAt:Date.now(),createdBy:SESSION.name,completions:{}};
+    pushSoon(); closeModal(); UI.tab='programs'; render(); toast('പദ്ധതി പ്രസിദ്ധീകരിച്ചു');
+  }
+}
+function delProgram(pid){
+  if(!confirm2('ഈ പദ്ധതി പൂർണ്ണമായി നീക്കം ചെയ്യണോ? ഇതിന്റെ പൂർത്തിയാക്കൽ വിവരങ്ങളും നഷ്ടപ്പെടും.'))return;
+  delete S.programs[pid];
+  pushSoon(); UI.view=null; UI.programId=null; UI.tab='programs'; render(); toast('പദ്ധതി നീക്കം ചെയ്തു');
 }
 function programDetailView(pid){
   const p=S.programs[pid];
@@ -932,7 +944,10 @@ function programDetailView(pid){
       </div>`;
     }).join('');
   }
-  return `<div class="topbar"><button class="iconbtn" data-action="back-program">←</button><h2 style="font-size:16px">${esc(p.title)}</h2><span></span></div>
+  const canManage = SESSION.scope==='division';
+  return `<div class="topbar"><button class="iconbtn" data-action="back-program">←</button><h2 style="font-size:16px">${esc(p.title)}</h2>
+    ${canManage? `<div class="pill-grid"><button class="btn btn-sm btn-ghost" data-action="edit-program" data-id="${pid}">തിരുത്തുക</button><button class="btn btn-sm btn-danger" data-action="del-program" data-id="${pid}">നീക്കം</button></div>` : `<span></span>`}
+  </div>
   <div class="card">
     ${p.category? `<span class="chip gold" style="margin-bottom:6px">${esc(p.category)}</span>`:''}
     <div class="small muted">${esc(sectorLabel)} · ${fmtDate(p.startDate)} → ${fmtDate(p.endDate)}</div>
@@ -1152,8 +1167,10 @@ function wire(){
       case 'del-unit': delUnit(t.getAttribute('data-id')); break;
 
       case 'add-program': programFormModal(); break;
+      case 'edit-program': programFormModal(S.programs[t.getAttribute('data-id')]); break;
+      case 'del-program': delProgram(t.getAttribute('data-id')); break;
       case 'pick-category': pickCategory(t.getAttribute('data-name')); break;
-      case 'save-program': saveProgram(); break;
+      case 'save-program': saveProgram(t.getAttribute('data-pid')||null); break;
       case 'open-program': UI.view='detail'; UI.programId=t.getAttribute('data-id'); render(); break;
       case 'back-program': UI.view=null; UI.programId=null; render(); break;
       case 'mark-done': markDone(t.getAttribute('data-pid'), t.getAttribute('data-uid')); break;
