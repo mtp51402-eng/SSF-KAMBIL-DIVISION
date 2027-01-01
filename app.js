@@ -102,6 +102,7 @@ function defaultState(){
     categories,                     // catId: {name}
     secretariat:{ division:{}, sector:{}, unit:{} },
     executive:{ division:{}, sector:{}, unit:{} },
+    members:{ division:{}, sector:{}, unit:{} }, // occasional/non-committee attendees, addable on the fly
   };
 }
 let S = null; // live state
@@ -120,6 +121,7 @@ async function loadState(){
   if(!S.executive.unit) S.executive.unit={};
   if(!S.categories) S.categories={};
   if(Object.keys(S.categories).length===0) SEED_CATEGORIES.forEach(name=>{ S.categories[uid()]={name}; });
+  if(!S.members) S.members={division:{},sector:{},unit:{}};
 }
 async function saveState(){ await idbSet('state', S); }
 
@@ -133,6 +135,7 @@ async function pullAll(){
     if(!S.executive.unit) S.executive.unit={};
     if(!S.categories) S.categories={};
     if(Object.keys(S.categories).length===0) SEED_CATEGORIES.forEach(name=>{ S.categories[uid()]={name}; });
+    if(!S.members) S.members={division:{},sector:{},unit:{}};
     await saveState();
   }
 }
@@ -188,6 +191,58 @@ function visibleUnitIds(sectorFilter){
     if(sectorFilter && u.sectorId!==sectorFilter) return false;
     return canSeeUnit(id);
   });
+}
+
+/* ---------------- members (occasional/non-committee attendees) ---------------- */
+/* ctx: {level:'division'} | {level:'sector',sectorId} | {level:'unit',unitId} */
+function membersBucket(ctx){
+  if(ctx.level==='division') return S.members.division = S.members.division||{};
+  if(ctx.level==='sector') return S.members.sector[ctx.sectorId] = S.members.sector[ctx.sectorId]||{};
+  return S.members.unit[ctx.unitId] = S.members.unit[ctx.unitId]||{};
+}
+/* given a "targetId" that is either an actual sectorId or unitId (the same
+   ambiguous id used by program completions and meeting buckets), resolve the
+   committee + occasional-members pool and the ctx needed to add new people. */
+function attendeePoolFor(targetId){
+  if(S.sectors[targetId]){
+    return {committee:S.sectors[targetId].committee||{}, members:membersBucket({level:'sector',sectorId:targetId}), ctx:{level:'sector',sectorId:targetId}};
+  }
+  if(S.units[targetId]){
+    return {committee:S.units[targetId].committee||{}, members:membersBucket({level:'unit',unitId:targetId}), ctx:{level:'unit',unitId:targetId}};
+  }
+  return {committee:S.committee.division||{}, members:membersBucket({level:'division'}), ctx:{level:'division'}};
+}
+function attendeeChecklistHtml(committee, members, attrName){
+  const rows=[]
+    .concat(Object.keys(committee).map(id=>({id,name:committee[id].name,tag:''})))
+    .concat(Object.keys(members).map(id=>({id,name:members[id].name,tag:' <span class="small muted">(പദ്ധതി അംഗം)</span>'})));
+  if(rows.length===0) return `<p class="small muted">ഇതുവരെ ആരെയും ചേർത്തിട്ടില്ല.</p>`;
+  return rows.map(r=>`<label class="row small" style="padding:4px 0"><span>${esc(r.name)}${r.tag}</span><input type="checkbox" data-${attrName}="${r.id}"></label>`).join('');
+}
+function adhocAddRowHtml(ctx, containerId, inputId, attrName){
+  return `<div class="row" style="margin-top:10px;gap:6px">
+    <input class="input" id="${inputId}" placeholder="താൽക്കാലികമായി വന്ന ആളുടെ പേര്">
+    <button type="button" class="btn btn-sm btn-outline" data-action="add-adhoc" data-ctx='${esc(JSON.stringify(ctx))}' data-container="${containerId}" data-input="${inputId}" data-attr="${attrName}">+ ചേർക്കുക</button>
+  </div>`;
+}
+function addAdhocAttendee(ctxStr, containerId, inputId, attrName){
+  const ctx=JSON.parse(ctxStr);
+  const inp=document.getElementById(inputId);
+  const name=inp.value.trim();
+  if(!name){ toast('പേര് നൽകുക'); return; }
+  const bucket=membersBucket(ctx);
+  const id=uid();
+  bucket[id]={name};
+  pushSoon();
+  const container=document.getElementById(containerId);
+  if(container){
+    const row=document.createElement('label');
+    row.className='row small'; row.style.padding='4px 0';
+    row.innerHTML = `<span>${esc(name)} <span class="small muted">(പദ്ധതി അംഗം)</span></span><input type="checkbox" checked data-${attrName}="${id}">`;
+    container.appendChild(row);
+  }
+  inp.value='';
+  toast('ചേർത്തു');
 }
 
 /* ---------------- login ---------------- */
@@ -298,7 +353,7 @@ function loginView(){
     </div>
     ${mode==='code' ? `
       <div class="field"><label>നിങ്ങളുടെ ആക്‌സസ് കോഡ്</label>
-        <input class="input" id="loginCode" style="text-transform:uppercase;letter-spacing:2px;text-align:center;font-weight:700" maxlength="8" placeholder="XXXXXX">
+        <input class="input" id="loginCode" style="text-transform:uppercase;letter-spacing:2px;text-align:center;font-weight:700" maxlength="6" placeholder="XXXXXX">
       </div>
       <button class="btn btn-primary" data-action="do-login-code">തുടരുക</button>
     ` : `
@@ -359,6 +414,19 @@ function programStatusForUnit(p,unitId){
   const overdue = todayISO() > p.endDate;
   return overdue ? 'danger' : 'pending';
 }
+/* A program can target one sector (p.sectorId set) or every sector
+   (p.allSectors === true, p.sectorId left null). This helper is the single
+   place that answers "does this program apply to sector X", so every other
+   view (alerts, lists, dot-history, PDF report) stays correct either way. */
+function programAppliesToSector(p, sectorId){
+  return !!p.allSectors || p.sectorId===sectorId;
+}
+function programSectorIds(p){
+  return p.allSectors ? Object.keys(S.sectors) : (p.sectorId? [p.sectorId] : []);
+}
+function programUnitIds(p){
+  return Object.keys(S.units).filter(id=>programAppliesToSector(p, S.units[id].sectorId));
+}
 /* Persistent status history: one dot per program that ever targeted this
    unit/sector, in chronological order. A dot never disappears or gets
    overwritten — done ones stay green, undone-and-overdue ones stay red
@@ -367,12 +435,12 @@ function programStatusForUnit(p,unitId){
 function programsTargetingUnit(unitId){
   const u=S.units[unitId]; if(!u) return [];
   return Object.values(S.programs)
-    .filter(p=>p.scope==='allUnits' && p.sectorId===u.sectorId)
+    .filter(p=>p.scope==='allUnits' && programAppliesToSector(p,u.sectorId))
     .sort((a,b)=>(a.startDate||'').localeCompare(b.startDate||'') || (a.createdAt||0)-(b.createdAt||0));
 }
 function programsTargetingSectorOnly(sectorId){
   return Object.values(S.programs)
-    .filter(p=>p.scope==='sector' && p.sectorId===sectorId)
+    .filter(p=>p.scope==='sector' && programAppliesToSector(p,sectorId))
     .sort((a,b)=>(a.startDate||'').localeCompare(b.startDate||'') || (a.createdAt||0)-(b.createdAt||0));
 }
 function dotStripHtml(progs, key){
@@ -389,30 +457,29 @@ function homeView(){
   const progs=Object.values(S.programs);
   if(scope==='division'){
     progs.forEach(p=>{
-      const units = p.scope==='allUnits' ? Object.keys(S.units).filter(id=>S.units[id].sectorId===p.sectorId) : [];
       if(p.scope==='sector'){
-        if(!p.completions || !p.completions['__sector__']){
-          if(todayISO()>p.endDate) alerts.push({p,label:S.sectors[p.sectorId]?S.sectors[p.sectorId].name:'?'});
-        }
+        programSectorIds(p).forEach(sid=>{
+          if(programStatusForUnit(p,sid)==='danger') alerts.push({p,label:(p.allSectors?'[എല്ലാ സെക്ടർ] ':'')+(S.sectors[sid]?S.sectors[sid].name:'?')});
+        });
       } else {
-        units.forEach(uid_=>{
+        programUnitIds(p).forEach(uid_=>{
           if(programStatusForUnit(p,uid_)==='danger') alerts.push({p,label:S.units[uid_].name});
         });
       }
     });
   } else if(scope==='sector'){
-    progs.filter(p=>p.sectorId===SESSION.sectorId).forEach(p=>{
+    progs.filter(p=>programAppliesToSector(p,SESSION.sectorId)).forEach(p=>{
       if(p.scope==='sector'){
-        if(!p.completions || !p.completions['__sector__']){ if(todayISO()>p.endDate) alerts.push({p,label:'സെക്ടർ'});}
+        if(programStatusForUnit(p,SESSION.sectorId)==='danger') alerts.push({p,label:'സെക്ടർ'});
       } else {
-        Object.keys(S.units).filter(id=>S.units[id].sectorId===p.sectorId).forEach(uid_=>{
+        Object.keys(S.units).filter(id=>S.units[id].sectorId===SESSION.sectorId).forEach(uid_=>{
           if(programStatusForUnit(p,uid_)==='danger') alerts.push({p,label:S.units[uid_].name});
         });
       }
     });
   } else if(scope==='unit'){
     const u=S.units[SESSION.unitId];
-    progs.filter(p=>p.sectorId===u.sectorId && p.scope==='allUnits').forEach(p=>{
+    progs.filter(p=>p.scope==='allUnits' && programAppliesToSector(p,u.sectorId)).forEach(p=>{
       if(programStatusForUnit(p,SESSION.unitId)==='danger') alerts.push({p,label:u.name});
     });
   }
@@ -442,8 +509,11 @@ function homeView(){
 function committeeListHtml(obj, pathLabel, editable, addAction, editCtx){
   const rows=Object.keys(obj||{}).map(id=>{
     const m=obj[id];
+    const dutyBadge = m.assignedSectorId? (S.sectors[m.assignedSectorId]? `<span class="chip gold">ചുമതല: ${esc(S.sectors[m.assignedSectorId].name)}</span>`:'')
+      : m.assignedUnitId? (S.units[m.assignedUnitId]? `<span class="chip gold">ചുമതല: ${esc(S.units[m.assignedUnitId].name)}</span>`:'') : '';
     return `<div class="member-row">
       <div><b>${esc(m.name)}</b> <span class="muted">— ${esc(m.role||'')}</span>
+        ${dutyBadge? `<div style="margin-top:3px">${dutyBadge}</div>`:''}
         ${m.code? `<div class="small">കോഡ്: <span class="code-badge">${esc(m.code)}</span></div>`:''}
       </div>
       ${editable? `<div class="pill-grid">
@@ -479,7 +549,7 @@ function hierarchyView(){
         </div>`:''}
       </div>
       <div class="small muted" style="margin:6px 0">ഭാരവാഹികൾ: ${Object.keys(sec.committee||{}).length} · യൂണിറ്റുകൾ: ${units.length}</div>
-      ${dotStripHtml(programsTargetingSectorOnly(sid), '__sector__')}
+      ${dotStripHtml(programsTargetingSectorOnly(sid), sid)}
       <details><summary class="small" style="cursor:pointer;color:var(--accent2);font-weight:700">സെക്ടർ കമ്മിറ്റി കാണുക</summary>
         <div style="margin-top:8px">${committeeListHtml(sec.committee,'sector',editable,'add-member',{level:'sector',sectorId:sid})}</div>
       </details>
@@ -505,19 +575,38 @@ function hierarchyView(){
   });
   html += `</div>`;
   if(canEditDivision){
-    html += `<button class="btn btn-primary" data-action="add-sector">+ പുതിയ സെക്ടർ ചേർക്കുക</button>`;
+    html += `<button class="btn btn-primary" data-action="add-sector">+ പുതിയ സെക്ടർ ചേർക്കുക</button>
+    <button class="btn btn-outline" style="margin-top:8px" data-action="bulk-import">+ ബൾക്ക് ആയി സെക്ടറുകളും യൂണിറ്റുകളും ചേർക്കുക</button>`;
   }
   return html;
 }
 
 function memberFormModal(ctx, existing){
   ctx = ctx||{};
+  let dutyField='';
+  if(ctx.level==='division'){
+    const sIds=Object.keys(S.sectors).sort((a,b)=>(S.sectors[a].order||0)-(S.sectors[b].order||0));
+    dutyField = `<div class="field"><label>ഏൽപ്പിച്ച സെക്ടർ (ഓപ്ഷണൽ — ഈ ഭാരവാഹിയുടെ ചുമതലയിലുള്ള സെക്ടർ)</label>
+      <select class="select" id="mAssignedSector">
+        <option value="">— ഇല്ല —</option>
+        ${sIds.map(sid=>`<option value="${sid}" ${existing&&existing.assignedSectorId===sid?'selected':''}>${esc(S.sectors[sid].name)}</option>`).join('')}
+      </select></div>`;
+  } else if(ctx.level==='sector'){
+    const uIds=Object.keys(S.units).filter(id=>S.units[id].sectorId===ctx.sectorId).sort((a,b)=>(S.units[a].order||0)-(S.units[b].order||0));
+    dutyField = `<div class="field"><label>ഏൽപ്പിച്ച യൂണിറ്റ് (ഓപ്ഷണൽ — ഈ ഭാരവാഹിയുടെ ചുമതലയിലുള്ള യൂണിറ്റ്)</label>
+      <select class="select" id="mAssignedUnit">
+        <option value="">— ഇല്ല —</option>
+        ${uIds.map(uid_=>`<option value="${uid_}" ${existing&&existing.assignedUnitId===uid_?'selected':''}>${esc(S.units[uid_].name)}</option>`).join('')}
+      </select></div>`;
+  }
   openModal(existing? 'ഭാരവാഹിയെ തിരുത്തുക':'ഭാരവാഹിയെ ചേർക്കുക', `
     <div class="field"><label>പേര്</label><input class="input" id="mName" value="${esc(existing?existing.name:'')}"></div>
-    <div class="field"><label>പദവി (റോൾ)</label><input class="input" id="mRole" value="${esc(existing?existing.role:'')}" placeholder="പ്രസിഡന്റ് / സെക്രട്ടറി / ട്രഷറർ..."></div>
+    <div class="field"><label>പദവി (റോൾ / ഡ്യൂട്ടി)</label><input class="input" id="mRole" value="${esc(existing?existing.role:'')}" placeholder="പ്രസിഡന്റ് / സെക്രട്ടറി / ട്രഷറർ..."></div>
     <div class="field"><label>ഫോൺ (ഓപ്ഷണൽ)</label><input class="input" id="mPhone" value="${esc(existing?existing.phone:'')}"></div>
-    ${ctx.level!=='division' || ctx.level==='division' ? `<div class="field"><label class="small muted">ആക്‌സസ് കോഡ് (ഭാരവാഹിക്ക് ലോഗിൻ ചെയ്യാൻ)</label>
-      <div class="row"><input class="input" id="mCode" value="${esc(existing&&existing.code?existing.code:'')}" style="text-transform:uppercase"><button class="btn btn-sm btn-ghost" data-action="gen-code">പുതിയത്</button></div></div>`:''}
+    ${dutyField}
+    <div class="field"><label class="small muted">ആക്‌സസ് കോഡ് (ഭാരവാഹിക്ക് ലോഗിൻ ചെയ്യാൻ)</label>
+      <div class="row"><input class="input" id="mCode" maxlength="6" value="${esc(existing&&existing.code?existing.code:'')}" style="text-transform:uppercase;letter-spacing:2px"><button class="btn btn-sm btn-ghost" data-action="gen-code">പുതിയത്</button></div>
+      <div class="small muted" style="margin-top:4px">കോഡ് കൃത്യം 6 അക്ഷരം ആയിരിക്കണം</div></div>
     <button class="btn btn-primary" data-action="save-member" data-ctx='${esc(JSON.stringify(ctx))}' data-existing="${existing?'1':'0'}">സേവ് ചെയ്യുക</button>
   `);
 }
@@ -529,7 +618,14 @@ function saveMember(ctx, isEdit){
   let code=codeEl?codeEl.value.trim().toUpperCase():'';
   if(!name){toast('പേര് നൽകുക');return;}
   if(!code) code=genCode();
+  code=code.slice(0,6);
+  if(code.length<6){ toast('കോഡ് കൃത്യം 6 അക്ഷരം വേണം'); return; }
   const rec={name,role,phone,code};
+  if(ctx.level==='division'){
+    const v=document.getElementById('mAssignedSector'); if(v && v.value) rec.assignedSectorId=v.value;
+  } else if(ctx.level==='sector'){
+    const v=document.getElementById('mAssignedUnit'); if(v && v.value) rec.assignedUnitId=v.value;
+  }
   let bucket;
   if(ctx.level==='division') bucket=S.committee.division;
   else if(ctx.level==='sector') bucket=S.sectors[ctx.sectorId].committee = S.sectors[ctx.sectorId].committee||{};
@@ -586,39 +682,154 @@ function delUnit(id){
 }
 function confirm2(msg){ return window.confirm(msg); }
 
+/* ---------------- bulk import: paste "*SECTOR*" + numbered unit lists ---------------- */
+function parseBulkHierarchy(text){
+  const lines = String(text||'').split('\n').map(l=>l.trim()).filter(l=>l.length);
+  const sectors=[]; let cur=null;
+  lines.forEach(line=>{
+    const numMatch = line.match(/^\d+\s*[\.\)]\s*(.+)$/);
+    if(numMatch){
+      const name = numMatch[1].trim();
+      if(name){ if(!cur){ cur={sectorName:'പുതിയ സെക്ടർ',units:[]}; sectors.push(cur); } cur.units.push(name); }
+    } else {
+      const name = line.replace(/^\*+|\*+$/g,'').trim();
+      if(name){ cur={sectorName:name, units:[]}; sectors.push(cur); }
+    }
+  });
+  return sectors.filter(s=>s.sectorName);
+}
+function bulkImportModal(){
+  openModal('ബൾക്ക് ആയി സെക്ടറുകളും യൂണിറ്റുകളും ചേർക്കുക', `
+    <p class="small muted">താഴെ, സെക്ടറിന്റെ പേര് ഒരു വരിയിൽ (ആവശ്യമെങ്കിൽ *...* എന്ന് ചുറ്റിയും ആവാം), അതിന് താഴെ ഓരോ യൂണിറ്റും "1. പേര്" എന്ന രൂപത്തിൽ ഇടുക. നേരത്തെ ചേർത്ത അതേ പേരുള്ള സെക്ടറുകൾ/യൂണിറ്റുകൾ ആവർത്തിച്ച് ചേർക്കില്ല.</p>
+    <div class="field"><textarea id="bulkText" style="min-height:260px;font-family:monospace;font-size:13px">${esc(BULK_SEED_TEXT)}</textarea></div>
+    <button class="btn btn-primary" data-action="confirm-bulk-import">ഇംപോർട്ട് ചെയ്യുക</button>
+  `);
+}
+function confirmBulkImport(){
+  const text=document.getElementById('bulkText').value;
+  const parsed=parseBulkHierarchy(text);
+  if(parsed.length===0){ toast('ഒന്നും കണ്ടെത്താനായില്ല'); return; }
+  let newSectors=0,newUnits=0,skippedUnits=0;
+  parsed.forEach(ps=>{
+    let sid = Object.keys(S.sectors).find(id=>S.sectors[id].name.toLowerCase()===ps.sectorName.toLowerCase());
+    if(!sid){
+      sid=uid();
+      S.sectors[sid]={name:ps.sectorName,order:Object.keys(S.sectors).length,committee:{}};
+      newSectors++;
+    }
+    ps.units.forEach(uname=>{
+      const existingUnit = Object.keys(S.units).find(id=>S.units[id].sectorId===sid && S.units[id].name.toLowerCase()===uname.toLowerCase());
+      if(existingUnit){ skippedUnits++; return; }
+      const count=Object.keys(S.units).filter(u=>S.units[u].sectorId===sid).length;
+      S.units[uid()]={sectorId:sid,name:uname,order:count,committee:{}};
+      newUnits++;
+    });
+  });
+  pushSoon(); closeModal(); render();
+  toast(`${newSectors} പുതിയ സെക്ടർ, ${newUnits} പുതിയ യൂണിറ്റ് ചേർത്തു${skippedUnits?` (${skippedUnits} നേരത്തെ ഉണ്ടായിരുന്നതിനാൽ ഒഴിവാക്കി)`:''}`);
+}
+const BULK_SEED_TEXT = `*KOLACHERI SECTOR*
+1. URUMBIYIL
+2. PATTAYAM
+3. PANNIYANKANDI
+4. PAMBURUTHI
+5. PALLIPARAMBA
+6. NARATH
+7. KODIPOYIL
+8. Sidheeq Nagar
+9. KAMBIL TOWN
+10. ALINKEEL
+11. Edakkaithod
+12. Kolacheri
+
+*MAYYIL SECTOR*
+1. PERUVANGOOR
+2. PAZHASSI
+3. PAVANNOOR
+4. PALLIMUKK
+5. NIRATHUPALAM
+6. KUTTIYANKUNN
+7. KOTTAYAD
+8. KANDAKKAI
+9. KADOOR EAST
+10. ETTEYAR
+11. ETTAM MAIL
+12. KADOOR WEST
+13. KANDAKKAIPPARAMB
+
+*KUTTIYATTUR SECTOR*
+1. VILLEGE MUKK
+2. VESHALA
+3. THARIYERI
+4. THANDAPPURAM
+5. PARAL
+6. PALLIYATH
+7. EDAVACHAL
+8. CHOLA
+9. CHERUVATHALA MOTTA
+10. KOROTH
+
+*CHELERI SECTOR*
+1. VADAKKE MOTTA
+2. Noonjeri
+3. MALOTT
+4. KAYYAMKODE
+5. KANNADIPPARAMB
+6. DALIL
+7. CHELERI
+8. PULLOOPPI
+9. VARAM ROAD
+
+*KAYARALAM SECTOR*
+1. THAILAVALAPP
+2. POYYUR
+3. PERUMACHERI
+4. PALATHUNKARA
+5. ORAPPODI
+6. NELLKKAPPALAM
+7. NANIYOOR Namb ram
+8. KOTTAPPOYIL
+9. KOTTALI
+10. KORALAYI
+11. KAYARALAM MOTTA
+12. KARAKKANDAM
+13. MULLAKKODI`;
+
 /* ---------------- PROGRAMS ---------------- */
 function programsView(){
   const canAdd = SESSION.scope==='division';
   const progs = activeProgramsFor();
   const visible = progs.filter(p=>{
     if(SESSION.scope==='division') return true;
-    if(SESSION.scope==='sector') return p.sectorId===SESSION.sectorId;
-    if(SESSION.scope==='unit') return p.sectorId===S.units[SESSION.unitId].sectorId && p.scope==='allUnits';
+    if(SESSION.scope==='sector') return programAppliesToSector(p,SESSION.sectorId);
+    if(SESSION.scope==='unit') return p.scope==='allUnits' && programAppliesToSector(p,S.units[SESSION.unitId].sectorId);
     return false;
   });
   return `${topbar('പദ്ധതികൾ')}
   ${canAdd? `<button class="btn btn-primary" style="margin-bottom:12px" data-action="add-program">+ പുതിയ പദ്ധതി ചേർക്കുക</button>`:''}
   ${visible.length===0? `<div class="card"><div class="empty">പദ്ധതികൾ ഒന്നും ഇല്ല</div></div>`:''}
   ${visible.map(p=>{
-    const sec=S.sectors[p.sectorId];
+    const sectorLabel = p.allSectors? '★ എല്ലാ സെക്ടറുകളും' : (S.sectors[p.sectorId]?S.sectors[p.sectorId].name:'?');
     let statusChip='', doneCount=0, totalCount=0;
     if(p.scope==='allUnits'){
-      const uids=Object.keys(S.units).filter(id=>S.units[id].sectorId===p.sectorId);
+      const uids=programUnitIds(p);
       totalCount=uids.length;
       doneCount=uids.filter(id=>p.completions&&p.completions[id]).length;
       const overdue = todayISO()>p.endDate && doneCount<totalCount;
       statusChip = overdue? `<span class="chip danger">അടിയന്തിരം</span>` : (doneCount===totalCount&&totalCount>0? `<span class="chip ok">പൂർത്തിയായി</span>`:`<span class="chip">നടക്കുന്നു</span>`);
     } else {
-      const done = p.completions && p.completions['__sector__'];
-      const overdue = todayISO()>p.endDate && !done;
-      statusChip = overdue? `<span class="chip danger">അടിയന്തിരം</span>` : (done? `<span class="chip ok">പൂർത്തിയായി</span>`:`<span class="chip">നടക്കുന്നു</span>`);
+      const sids=programSectorIds(p);
+      const doneSids=sids.filter(sid=>p.completions&&p.completions[sid]);
+      doneCount=doneSids.length; totalCount=sids.length;
+      const overdue = todayISO()>p.endDate && doneCount<totalCount;
+      statusChip = overdue? `<span class="chip danger">അടിയന്തിരം</span>` : (doneCount===totalCount? `<span class="chip ok">പൂർത്തിയായി</span>`:`<span class="chip">നടക്കുന്നു</span>`);
     }
     return `<div class="card" data-action="open-program" data-id="${p.id}" style="cursor:pointer">
       <div class="row"><h3>${esc(p.title)}</h3>${statusChip}</div>
       ${p.category? `<span class="chip gold" style="margin-bottom:4px">${esc(p.category)}</span>`:''}
-      <div class="small muted">${esc(sec?sec.name:'?')} · ${p.scope==='allUnits'?'എല്ലാ യൂണിറ്റുകളും':'സെക്ടർ മാത്രം'}</div>
+      <div class="small muted">${esc(sectorLabel)} · ${p.scope==='allUnits'?'എല്ലാ യൂണിറ്റുകളും':'സെക്ടർ തലത്തിൽ'}</div>
       <div class="small muted">${fmtDate(p.startDate)} → ${fmtDate(p.endDate)}</div>
-      ${p.scope==='allUnits'? `<div class="small" style="margin-top:4px">പൂർത്തിയാക്കിയത്: ${doneCount}/${totalCount}</div>`:''}
+      ${totalCount>1? `<div class="small" style="margin-top:4px">പൂർത്തിയാക്കിയത്: ${doneCount}/${totalCount}</div>`:''}
     </div>`;
   }).join('')}
   `;
@@ -642,10 +853,11 @@ function programFormModal(){
       <div id="pCategorySuggestions" class="pill-grid" style="margin-top:6px">${categorySuggestionsHtml('')}</div>
     </div>
     <div class="field"><label>സെക്ടർ</label><select class="select" id="pSector">
+      ${sIds.length>1? `<option value="ALL">★ എല്ലാ സെക്ടറുകളും</option>`:''}
       ${sIds.map(sid=>`<option value="${sid}">${esc(S.sectors[sid].name)}</option>`).join('')}
     </select></div>
     <div class="field"><label>പരിധി</label><select class="select" id="pScope">
-      <option value="allUnits">ഈ സെക്ടറിന്റെ എല്ലാ യൂണിറ്റുകളും</option>
+      <option value="allUnits">തിരഞ്ഞെടുത്ത സെക്ടറി(ന്റെ/കളു)ടെ എല്ലാ യൂണിറ്റുകളും</option>
       <option value="sector">സെക്ടർ തലത്തിൽ മാത്രം</option>
     </select></div>
     <div class="row">
@@ -678,43 +890,52 @@ function ensureCategory(name){
 function saveProgram(){
   const title=document.getElementById('pTitle').value.trim();
   const categoryRaw=document.getElementById('pCategory').value.trim();
-  const sectorId=document.getElementById('pSector').value;
+  const sectorSel=document.getElementById('pSector').value;
+  const allSectors = sectorSel==='ALL';
+  const sectorId = allSectors? null : sectorSel;
   const scope=document.getElementById('pScope').value;
   const startDate=document.getElementById('pStart').value;
   const endDate=document.getElementById('pEnd').value;
   const desc=document.getElementById('pDesc').value.trim();
-  if(!title||!sectorId||!startDate||!endDate){toast('എല്ലാ വിവരങ്ങളും നൽകുക');return;}
+  if(!title||!sectorSel||!startDate||!endDate){toast('എല്ലാ വിവരങ്ങളും നൽകുക');return;}
   const category = ensureCategory(categoryRaw);
   const id=uid();
-  S.programs[id]={id,title,category,desc,scope,sectorId,startDate,endDate,createdAt:Date.now(),createdBy:SESSION.name,completions:{}};
+  S.programs[id]={id,title,category,desc,scope,sectorId,allSectors,startDate,endDate,createdAt:Date.now(),createdBy:SESSION.name,completions:{}};
   pushSoon(); closeModal(); UI.tab='programs'; render(); toast('പദ്ധതി പ്രസിദ്ധീകരിച്ചു');
 }
 function programDetailView(pid){
   const p=S.programs[pid];
   if(!p) { UI.view=null; return programsView(); }
-  const sec=S.sectors[p.sectorId];
+  const sectorLabel = p.allSectors? '★ എല്ലാ സെക്ടറുകളും' : (S.sectors[p.sectorId]?S.sectors[p.sectorId].name:'');
   let body='';
   if(p.scope==='allUnits'){
-    const uids=Object.keys(S.units).filter(id=>S.units[id].sectorId===p.sectorId).sort((a,b)=>(S.units[a].order||0)-(S.units[b].order||0));
-    body = uids.map(uid_=>{
-      const u=S.units[uid_]; const c=p.completions&&p.completions[uid_];
-      const can = canEditUnit(uid_);
-      return `<div class="list-row">
-        <div><b>${esc(u.name)}</b>${c? `<div class="meta">പൂർത്തിയാക്കിയത്: ${fmtDate(c.date)}${c.note?' · '+esc(c.note):''}</div>`:''}</div>
-        ${c? `<span class="chip ok">പൂർത്തിയായി</span>` : (can? `<button class="btn btn-sm btn-primary" data-action="mark-done" data-pid="${pid}" data-uid="${uid_}">പൂർത്തിയായി രേഖപ്പെടുത്തുക</button>`:`<span class="chip danger">ബാക്കി</span>`)}
-      </div>`;
+    const sids=programSectorIds(p).sort((a,b)=>(S.sectors[a].order||0)-(S.sectors[b].order||0));
+    body = sids.map(sid=>{
+      const uids=Object.keys(S.units).filter(id=>S.units[id].sectorId===sid).sort((a,b)=>(S.units[a].order||0)-(S.units[b].order||0));
+      const rows = uids.map(uid_=>{
+        const u=S.units[uid_]; const c=p.completions&&p.completions[uid_];
+        const can = canEditUnit(uid_);
+        return `<div class="list-row">
+          <div><b>${esc(u.name)}</b>${c? `<div class="meta">പൂർത്തിയാക്കിയത്: ${fmtDate(c.date)}${c.note?' · '+esc(c.note):''}</div>`:''}</div>
+          ${c? `<span class="chip ok">പൂർത്തിയായി</span>` : (can? `<button class="btn btn-sm btn-primary" data-action="mark-done" data-pid="${pid}" data-uid="${uid_}">പൂർത്തിയായി രേഖപ്പെടുത്തുക</button>`:`<span class="chip danger">ബാക്കി</span>`)}
+        </div>`;
+      }).join('');
+      return p.allSectors? `<div style="margin-bottom:6px"><div class="small muted" style="font-weight:700;margin:6px 0 2px">${esc(S.sectors[sid].name)}</div>${rows}</div>` : rows;
     }).join('');
   } else {
-    const c=p.completions&&p.completions['__sector__'];
-    const can=canEditSector(p.sectorId);
-    body = `<div class="list-row"><div>${sec?esc(sec.name):''}${c? `<div class="meta">പൂർത്തിയാക്കിയത്: ${fmtDate(c.date)}${c.note?' · '+esc(c.note):''}</div>`:''}</div>
-      ${c? `<span class="chip ok">പൂർത്തിയായി</span>` : (can? `<button class="btn btn-sm btn-primary" data-action="mark-done" data-pid="${pid}" data-uid="__sector__">പൂർത്തിയായി രേഖപ്പെടുത്തുക</button>`:`<span class="chip danger">ബാക്കി</span>`)}
-    </div>`;
+    const sids=programSectorIds(p).sort((a,b)=>(S.sectors[a].order||0)-(S.sectors[b].order||0));
+    body = sids.map(sid=>{
+      const c=p.completions&&p.completions[sid];
+      const can=canEditSector(sid);
+      return `<div class="list-row"><div><b>${esc(S.sectors[sid]?S.sectors[sid].name:'')}</b>${c? `<div class="meta">പൂർത്തിയാക്കിയത്: ${fmtDate(c.date)}${c.note?' · '+esc(c.note):''}</div>`:''}</div>
+        ${c? `<span class="chip ok">പൂർത്തിയായി</span>` : (can? `<button class="btn btn-sm btn-primary" data-action="mark-done" data-pid="${pid}" data-uid="${sid}">പൂർത്തിയായി രേഖപ്പെടുത്തുക</button>`:`<span class="chip danger">ബാക്കി</span>`)}
+      </div>`;
+    }).join('');
   }
   return `<div class="topbar"><button class="iconbtn" data-action="back-program">←</button><h2 style="font-size:16px">${esc(p.title)}</h2><span></span></div>
   <div class="card">
     ${p.category? `<span class="chip gold" style="margin-bottom:6px">${esc(p.category)}</span>`:''}
-    <div class="small muted">${esc(sec?sec.name:'')} · ${fmtDate(p.startDate)} → ${fmtDate(p.endDate)}</div>
+    <div class="small muted">${esc(sectorLabel)} · ${fmtDate(p.startDate)} → ${fmtDate(p.endDate)}</div>
     ${p.desc? `<p class="small" style="margin-top:8px">${esc(p.desc)}</p>`:''}
   </div>
   <div class="card"><h3>സ്ഥിതി</h3>${body}</div>`;
@@ -722,15 +943,16 @@ function programDetailView(pid){
 function markDone(pid,unitId){
   const p=S.programs[pid]; if(!p) return;
   p.completions=p.completions||{};
-  // optional attendance tick via modal
-  let committee = unitId==='__sector__'? (S.sectors[p.sectorId].committee||{}) : (S.units[unitId].committee||{});
-  const names=Object.keys(committee).map(id=>({id,name:committee[id].name}));
+  // optional attendance tick via modal. `unitId` is either an actual sectorId
+  // (program scope==='sector') or a unit id (scope==='allUnits').
+  const pool = attendeePoolFor(unitId);
   openModal('പൂർത്തിയാക്കിയത് രേഖപ്പെടുത്തുക', `
     <div class="field"><label>തീയതി</label><input class="input" type="date" id="doneDate" value="${todayISO()}"></div>
     <div class="field"><label>കുറിപ്പ് (ഓപ്ഷണൽ)</label><textarea id="doneNote"></textarea></div>
-    ${names.length? `<div class="field"><label>പങ്കെടുത്ത ഭാരവാഹികൾ</label>
-      ${names.map(n=>`<label class="row small" style="padding:4px 0"><span>${esc(n.name)}</span><input type="checkbox" data-att="${n.id}"></label>`).join('')}
-    </div>`:''}
+    <div class="field"><label>പങ്കെടുത്തവർ</label>
+      <div id="doneAttList">${attendeeChecklistHtml(pool.committee, pool.members, 'att')}</div>
+      ${adhocAddRowHtml(pool.ctx, 'doneAttList', 'doneAdhocName', 'att')}
+    </div>
     <button class="btn btn-primary" data-action="confirm-mark-done" data-pid="${pid}" data-uid="${unitId}">സേവ് ചെയ്യുക</button>
   `);
 }
@@ -811,11 +1033,11 @@ function meetingDetailListView(){
 }
 function meetingFormModal(key){
   const parts=key.split('|');
-  let committee={};
-  if(parts[1]==='division') committee=S.committee.division;
-  else if(parts[1]==='sector') committee=S.sectors[parts[2]].committee||{};
-  else committee=S.units[parts[2]].committee||{};
-  const names=Object.keys(committee).map(id=>({id,name:committee[id].name}));
+  let committee={}, ctx;
+  if(parts[1]==='division'){ committee=S.committee.division; ctx={level:'division'}; }
+  else if(parts[1]==='sector'){ committee=S.sectors[parts[2]].committee||{}; ctx={level:'sector',sectorId:parts[2]}; }
+  else { committee=S.units[parts[2]].committee||{}; ctx={level:'unit',unitId:parts[2]}; }
+  const members = membersBucket(ctx);
   openModal('പുതിയ യോഗം', `
     <div class="row">
       <div class="field" style="flex:1"><label>തീയതി</label><input class="input" type="date" id="mtDate" value="${todayISO()}"></div>
@@ -823,9 +1045,10 @@ function meetingFormModal(key){
     </div>
     <div class="field"><label>അജണ്ട</label><textarea id="mtAgenda"></textarea></div>
     <div class="field"><label>ചർച്ചാ വിഷയങ്ങൾ</label><textarea id="mtDiscussion"></textarea></div>
-    ${names.length? `<div class="field"><label>പങ്കെടുത്തവർ</label>
-      ${names.map(n=>`<label class="row small" style="padding:4px 0"><span>${esc(n.name)}</span><input type="checkbox" data-matt="${n.id}"></label>`).join('')}
-    </div>`:'<p class="small muted">ഈ തലത്തിൽ ഭാരവാഹികളെ ചേർത്തിട്ടില്ല.</p>'}
+    <div class="field"><label>പങ്കെടുത്തവർ</label>
+      <div id="mtAttList">${attendeeChecklistHtml(committee, members, 'matt')}</div>
+      ${adhocAddRowHtml(ctx, 'mtAttList', 'mtAdhocName', 'matt')}
+    </div>
     <button class="btn btn-primary" data-action="save-meeting" data-key="${key}">സേവ് ചെയ്യുക</button>
   `);
 }
@@ -910,6 +1133,7 @@ function wire(){
         break; }
       case 'del-member': delMember(JSON.parse(t.getAttribute('data-ctx'))); break;
       case 'gen-code': document.getElementById('mCode').value=genCode(); break;
+      case 'add-adhoc': addAdhocAttendee(t.getAttribute('data-ctx'), t.getAttribute('data-container'), t.getAttribute('data-input'), t.getAttribute('data-attr')); break;
       case 'save-member': {
         const ctx=JSON.parse(t.getAttribute('data-ctx'));
         if(t.getAttribute('data-existing')==='1') ctx.id = ctx.id; // already has id from edit path
@@ -917,6 +1141,8 @@ function wire(){
         break; }
 
       case 'add-sector': sectorFormModal(null,null); break;
+      case 'bulk-import': bulkImportModal(); break;
+      case 'confirm-bulk-import': confirmBulkImport(); break;
       case 'edit-sector': sectorFormModal(S.sectors[t.getAttribute('data-id')], t.getAttribute('data-id')); break;
       case 'save-sector': saveSector(t.getAttribute('data-id')||null); break;
       case 'del-sector': delSector(t.getAttribute('data-id')); break;

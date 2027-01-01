@@ -138,26 +138,30 @@ function buildProgramsReport(state){
   function ensureSpace(h){
     if(y+h>1680){ canvases.push(pg.cv); pg=newPage(); g=pg.g; y=70; header(g,'പദ്ധതി സ്ഥിതി റിപ്പോർട്ട് (തുടർച്ച)',''); y=150; }
   }
+  function sectorIdsOf(p){ return p.allSectors? Object.keys(state.sectors) : (p.sectorId?[p.sectorId]:[]); }
+  function unitIdsOf(p){ const sids=sectorIdsOf(p); return Object.keys(state.units).filter(id=>sids.includes(state.units[id].sectorId)); }
   progs.forEach(p=>{
-    const sec=state.sectors[p.sectorId];
+    const sectorLabel = p.allSectors? 'എല്ലാ സെക്ടറുകളും' : (state.sectors[p.sectorId]?state.sectors[p.sectorId].name:'?');
     ensureSpace(170);
     g.fillStyle='#f4f5fb'; rr(g,MARGIN-10,y-28,PAGE_W-2*(MARGIN-10),150,10); g.fill();
     g.fillStyle='#101233'; g.font='700 19px '+FONT;
     g.fillText(p.title, MARGIN, y);
     g.fillStyle='#6b7090'; g.font='400 14px '+FONT;
-    g.fillText(`${p.category?p.category+' · ':''}${sec?sec.name:'?'} · ${p.startDate} → ${p.endDate}`, MARGIN, y+24);
+    g.fillText(`${p.category?p.category+' · ':''}${sectorLabel} · ${p.startDate} → ${p.endDate}`, MARGIN, y+24);
     y+=50;
     g.fillStyle='#1b1e4d'; g.font='400 14px '+FONT;
     if(p.scope==='allUnits'){
-      const uids=Object.keys(state.units).filter(id=>state.units[id].sectorId===p.sectorId);
+      const uids=unitIdsOf(p);
       const done=uids.filter(id=>p.completions&&p.completions[id]);
       const pending=uids.filter(id=>!(p.completions&&p.completions[id]));
       g.fillStyle='#1f9d55'; y=wrapLn(g,'പൂർത്തിയാക്കിയത്: '+(done.map(id=>state.units[id].name).join(', ')||'ഇല്ല'), MARGIN, y, PAGE_W-2*MARGIN, 20);
       g.fillStyle='#dc2626'; y=wrapLn(g,'ബാക്കിയുള്ളത്: '+(pending.map(id=>state.units[id].name).join(', ')||'ഇല്ല'), MARGIN, y, PAGE_W-2*MARGIN, 20);
     } else {
-      const done = p.completions && p.completions['__sector__'];
-      g.fillStyle = done?'#1f9d55':'#dc2626';
-      g.fillText(done? ('സെക്ടർ തലത്തിൽ പൂർത്തിയാക്കി: '+done.date) : 'സെക്ടർ തലത്തിൽ ഇതുവരെ പൂർത്തിയാക്കിയിട്ടില്ല', MARGIN, y); y+=20;
+      const sids=sectorIdsOf(p);
+      const done=sids.filter(sid=>p.completions&&p.completions[sid]);
+      const pending=sids.filter(sid=>!(p.completions&&p.completions[sid]));
+      g.fillStyle='#1f9d55'; y=wrapLn(g,'പൂർത്തിയാക്കിയ സെക്ടർ: '+(done.map(sid=>state.sectors[sid].name).join(', ')||'ഇല്ല'), MARGIN, y, PAGE_W-2*MARGIN, 20);
+      g.fillStyle='#dc2626'; y=wrapLn(g,'ബാക്കിയുള്ള സെക്ടർ: '+(pending.map(sid=>state.sectors[sid].name).join(', ')||'ഇല്ല'), MARGIN, y, PAGE_W-2*MARGIN, 20);
     }
     y+=30;
   });
