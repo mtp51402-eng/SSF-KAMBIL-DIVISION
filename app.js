@@ -15,9 +15,9 @@ function cyrb53(str,seed=0){
   h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);
   return 4294967296*(2097151&h2)+(h1>>>0);
 }
-function genCode(){ // 6-char human-friendly code
+function genCode(){ // 8-char human-friendly code
   const A="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";let s="";
-  for(let i=0;i<6;i++)s+=A[Math.floor(Math.random()*A.length)];
+  for(let i=0;i<8;i++)s+=A[Math.floor(Math.random()*A.length)];
   return s;
 }
 function toast(msg){
@@ -353,7 +353,7 @@ function loginView(){
     </div>
     ${mode==='code' ? `
       <div class="field"><label>നിങ്ങളുടെ ആക്‌സസ് കോഡ്</label>
-        <input class="input" id="loginCode" style="text-transform:uppercase;letter-spacing:2px;text-align:center;font-weight:700" maxlength="6" placeholder="XXXXXX">
+        <input class="input" id="loginCode" style="text-transform:uppercase;letter-spacing:2px;text-align:center;font-weight:700" maxlength="8" placeholder="XXXXXXXX">
       </div>
       <button class="btn btn-primary" data-action="do-login-code">തുടരുക</button>
     ` : `
@@ -605,8 +605,8 @@ function memberFormModal(ctx, existing){
     <div class="field"><label>ഫോൺ (ഓപ്ഷണൽ)</label><input class="input" id="mPhone" value="${esc(existing?existing.phone:'')}"></div>
     ${dutyField}
     <div class="field"><label class="small muted">ആക്‌സസ് കോഡ് (ഭാരവാഹിക്ക് ലോഗിൻ ചെയ്യാൻ)</label>
-      <div class="row"><input class="input" id="mCode" maxlength="6" value="${esc(existing&&existing.code?existing.code:'')}" style="text-transform:uppercase;letter-spacing:2px"><button class="btn btn-sm btn-ghost" data-action="gen-code">പുതിയത്</button></div>
-      <div class="small muted" style="margin-top:4px">കോഡ് കൃത്യം 6 അക്ഷരം ആയിരിക്കണം</div></div>
+      <div class="row"><input class="input" id="mCode" maxlength="8" value="${esc(existing&&existing.code?existing.code:'')}" style="text-transform:uppercase;letter-spacing:2px"><button class="btn btn-sm btn-ghost" data-action="gen-code">പുതിയത്</button></div>
+      <div class="small muted" style="margin-top:4px">കോഡ് കൃത്യം 8 അക്ഷരം ആയിരിക്കണം</div></div>
     <button class="btn btn-primary" data-action="save-member" data-ctx='${esc(JSON.stringify(ctx))}' data-existing="${existing?'1':'0'}">സേവ് ചെയ്യുക</button>
   `);
 }
@@ -618,8 +618,8 @@ function saveMember(ctx, isEdit){
   let code=codeEl?codeEl.value.trim().toUpperCase():'';
   if(!name){toast('പേര് നൽകുക');return;}
   if(!code) code=genCode();
-  code=code.slice(0,6);
-  if(code.length<6){ toast('കോഡ് കൃത്യം 6 അക്ഷരം വേണം'); return; }
+  code=code.slice(0,8);
+  if(code.length<8){ toast('കോഡ് കൃത്യം 8 അക്ഷരം വേണം'); return; }
   const rec={name,role,phone,code};
   if(ctx.level==='division'){
     const v=document.getElementById('mAssignedSector'); if(v && v.value) rec.assignedSectorId=v.value;
