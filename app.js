@@ -408,9 +408,14 @@ function activeProgramsFor(sectorId,unitId){
   // returns programs relevant & their status for a given unit/sector scope
   return Object.values(S.programs).sort((a,b)=>(b.createdAt||0)-(a.createdAt||0));
 }
+/* A completions[targetId] record may exist only to hold task-checklist ticks
+   (see `tasks` below) without the program actually being marked done yet, so
+   "done" specifically means its `date` field (set only by mark-done) is present. */
+function isProgramDone(p,targetId){
+  return !!(p.completions && p.completions[targetId] && p.completions[targetId].date);
+}
 function programStatusForUnit(p,unitId){
-  const c=p.completions && p.completions[unitId];
-  if(c) return 'done';
+  if(isProgramDone(p,unitId)) return 'done';
   const overdue = todayISO() > p.endDate;
   return overdue ? 'danger' : 'pending';
 }
@@ -451,13 +456,81 @@ function dotStripHtml(progs, key){
     return `<span class="dot ${st}" title="${esc(title)}"></span>`;
   }).join('')}</div>`;
 }
+/* ---- cascading task/instruction checklist ----
+   A program can carry an optional ordered list of free-text instruction
+   items (p.tasks = [{id,text}]), separate from the final "mark done" status.
+   Who gets to tick them off depends on who created the program:
+   - created by the DIVISION -> ticked at SECTOR level (even a pure
+     scope==='division' program, which has no sector/unit completion target
+     of its own, still cascades its checklist down to every sector)
+   - created by a SECTOR -> ticked at UNIT level (that sector's own units)
+   Ticks live inside the same p.completions[targetId] record used for the
+   final mark-done (`.taskTicks[taskId]=true/false`), but their presence does
+   NOT imply the program is "done" -- see isProgramDone(). */
+function taskTargetLevel(p){
+  if(p.createdByScope==='division') return 'sector';
+  if(p.createdByScope==='sector') return 'unit';
+  return null;
+}
+function taskTargetIds(p){
+  const lvl=taskTargetLevel(p);
+  if(lvl==='sector'){
+    if(p.scope==='division') return Object.keys(S.sectors);
+    return programSectorIds(p);
+  }
+  if(lvl==='unit'){
+    return programUnitIds(p);
+  }
+  return [];
+}
+/* Re-parses a newline-separated textarea into {id,text} items, reusing the
+   id of any existing task whose text matches (case-insensitively) so ticks
+   already made against that task survive an edit that doesn't change its
+   wording. */
+function parseTasksPreserving(text, existingTasks){
+  const lines = String(text||'').split('\n').map(l=>l.trim()).filter(l=>l.length);
+  const pool = (existingTasks||[]).slice();
+  return lines.map(line=>{
+    const idx = pool.findIndex(t=>t.text.toLowerCase()===line.toLowerCase());
+    if(idx>=0){ const t=pool.splice(idx,1)[0]; return {id:t.id, text:line}; }
+    return {id:uid(), text:line};
+  });
+}
+function taskChecklistHtml(p){
+  if(!p.tasks || !p.tasks.length) return '';
+  const lvl=taskTargetLevel(p);
+  if(!lvl) return '';
+  const ids=taskTargetIds(p);
+  if(!ids.length) return '';
+  const nameOf = id=> lvl==='sector'? (S.sectors[id]?S.sectors[id].name:'?') : (S.units[id]?S.units[id].name:'?');
+  const canTick = id=> lvl==='sector'? canEditSector(id) : canEditUnit(id);
+  const rows = ids.map(id=>{
+    const slot = (p.completions && p.completions[id]) || {};
+    const ticks = slot.taskTicks || {};
+    const editable = canTick(id);
+    const itemRows = p.tasks.map(tk=>{
+      const checked = !!ticks[tk.id];
+      return `<label class="row small" style="padding:3px 0">
+        <span>${esc(tk.text)}</span>
+        <input type="checkbox" data-task-tick data-pid="${p.id}" data-target="${id}" data-task="${tk.id}" ${checked?'checked':''} ${editable?'':'disabled'}>
+      </label>`;
+    }).join('');
+    return `<div style="margin-bottom:10px">
+      <div class="small muted" style="font-weight:700;margin-bottom:2px">${esc(nameOf(id))}</div>
+      ${itemRows}
+    </div>`;
+  }).join('');
+  return `<div class="card"><h3>താഴേക്കുള്ള നിർദ്ദേശങ്ങൾ / ചെക്‌ലിസ്റ്റ്</h3>${rows}</div>`;
+}
 function homeView(){
   const scope=SESSION.scope;
   let alerts=[];
   const progs=Object.values(S.programs);
   if(scope==='division'){
     progs.forEach(p=>{
-      if(p.scope==='sector'){
+      if(p.scope==='division'){
+        if(programStatusForUnit(p,'DIVISION')==='danger') alerts.push({p,label:'ഡിവിഷൻ'});
+      } else if(p.scope==='sector'){
         programSectorIds(p).forEach(sid=>{
           if(programStatusForUnit(p,sid)==='danger') alerts.push({p,label:(p.allSectors?'[എല്ലാ സെക്ടർ] ':'')+(S.sectors[sid]?S.sectors[sid].name:'?')});
         });
@@ -797,9 +870,10 @@ const BULK_SEED_TEXT = `*KOLACHERI SECTOR*
 
 /* ---------------- PROGRAMS ---------------- */
 function programsView(){
-  const canAdd = SESSION.scope==='division';
+  const canAdd = SESSION.scope==='division' || SESSION.scope==='sector';
   const progs = activeProgramsFor();
   const visible = progs.filter(p=>{
+    if(p.scope==='division') return SESSION.scope==='division';
     if(SESSION.scope==='division') return true;
     if(SESSION.scope==='sector') return programAppliesToSector(p,SESSION.sectorId);
     if(SESSION.scope==='unit') return p.scope==='allUnits' && programAppliesToSector(p,S.units[SESSION.unitId].sectorId);
@@ -809,25 +883,30 @@ function programsView(){
   ${canAdd? `<button class="btn btn-primary" style="margin-bottom:12px" data-action="add-program">+ പുതിയ പദ്ധതി ചേർക്കുക</button>`:''}
   ${visible.length===0? `<div class="card"><div class="empty">പദ്ധതികൾ ഒന്നും ഇല്ല</div></div>`:''}
   ${visible.map(p=>{
-    const sectorLabel = p.allSectors? '★ എല്ലാ സെക്ടറുകളും' : (S.sectors[p.sectorId]?S.sectors[p.sectorId].name:'?');
+    const sectorLabel = p.scope==='division'? '★ ഡിവിഷൻ തലത്തിൽ' : (p.allSectors? '★ എല്ലാ സെക്ടറുകളും' : (S.sectors[p.sectorId]?S.sectors[p.sectorId].name:'?'));
     let statusChip='', doneCount=0, totalCount=0;
-    if(p.scope==='allUnits'){
+    if(p.scope==='division'){
+      totalCount=1; doneCount = isProgramDone(p,'DIVISION')?1:0;
+      const overdue = todayISO()>p.endDate && !doneCount;
+      statusChip = overdue? `<span class="chip danger">അടിയന്തിരം</span>` : (doneCount? `<span class="chip ok">പൂർത്തിയായി</span>`:`<span class="chip">നടക്കുന്നു</span>`);
+    } else if(p.scope==='allUnits'){
       const uids=programUnitIds(p);
       totalCount=uids.length;
-      doneCount=uids.filter(id=>p.completions&&p.completions[id]).length;
+      doneCount=uids.filter(id=>isProgramDone(p,id)).length;
       const overdue = todayISO()>p.endDate && doneCount<totalCount;
       statusChip = overdue? `<span class="chip danger">അടിയന്തിരം</span>` : (doneCount===totalCount&&totalCount>0? `<span class="chip ok">പൂർത്തിയായി</span>`:`<span class="chip">നടക്കുന്നു</span>`);
     } else {
       const sids=programSectorIds(p);
-      const doneSids=sids.filter(sid=>p.completions&&p.completions[sid]);
+      const doneSids=sids.filter(sid=>isProgramDone(p,sid));
       doneCount=doneSids.length; totalCount=sids.length;
       const overdue = todayISO()>p.endDate && doneCount<totalCount;
       statusChip = overdue? `<span class="chip danger">അടിയന്തിരം</span>` : (doneCount===totalCount? `<span class="chip ok">പൂർത്തിയായി</span>`:`<span class="chip">നടക്കുന്നു</span>`);
     }
+    const scopeLabel = p.scope==='division'? 'ആഭ്യന്തരം' : (p.scope==='allUnits'?'എല്ലാ യൂണിറ്റുകളും':'സെക്ടർ തലത്തിൽ');
     return `<div class="card" data-action="open-program" data-id="${p.id}" style="cursor:pointer">
       <div class="row"><h3>${esc(p.title)}</h3>${statusChip}</div>
       ${p.category? `<span class="chip gold" style="margin-bottom:4px">${esc(p.category)}</span>`:''}
-      <div class="small muted">${esc(sectorLabel)} · ${p.scope==='allUnits'?'എല്ലാ യൂണിറ്റുകളും':'സെക്ടർ തലത്തിൽ'}</div>
+      <div class="small muted">${esc(sectorLabel)} · ${scopeLabel}</div>
       <div class="small muted">${fmtDate(p.startDate)} → ${fmtDate(p.endDate)}</div>
       ${totalCount>1? `<div class="small" style="margin-top:4px">പൂർത്തിയാക്കിയത്: ${doneCount}/${totalCount}</div>`:''}
     </div>`;
@@ -845,33 +924,45 @@ function categorySuggestionsHtml(filterText){
   return matches.map(n=>`<button type="button" class="chip" style="margin:3px 4px 3px 0;cursor:pointer" data-action="pick-category" data-name="${esc(n)}">${esc(n)}</button>`).join('');
 }
 function programFormModal(existing){
-  const sIds=visibleSectorIds();
-  const sectorSelVal = existing? (existing.allSectors?'ALL':existing.sectorId) : '';
+  const sessScope = SESSION.scope;
+  const sIds = sessScope==='sector' ? [SESSION.sectorId] : visibleSectorIds();
+  const sectorSelVal = existing? (existing.allSectors?'ALL':existing.sectorId) : (sessScope==='sector'? SESSION.sectorId : '');
+  const existingScope = existing? existing.scope : 'allUnits';
+  const taskText = existing && existing.tasks && existing.tasks.length? existing.tasks.map(t=>t.text).join('\n') : '';
   openModal(existing?'പദ്ധതി തിരുത്തുക':'പുതിയ പദ്ധതി', `
     <div class="field"><label>പദ്ധതിയുടെ പേര്</label><input class="input" id="pTitle" value="${esc(existing?existing.title:'')}"></div>
     <div class="field"><label>കാറ്റഗറി (വിഷയം)</label>
       <input class="input" id="pCategory" placeholder="ഉദാ: വിദ്യാഭ്യാസപരം, കലാസാഹിത്യം..." autocomplete="off" value="${esc(existing?existing.category||'':'')}">
       <div id="pCategorySuggestions" class="pill-grid" style="margin-top:6px">${categorySuggestionsHtml('')}</div>
     </div>
-    <div class="field"><label>സെക്ടർ</label><select class="select" id="pSector">
-      ${sIds.length>1? `<option value="ALL" ${sectorSelVal==='ALL'?'selected':''}>★ എല്ലാ സെക്ടറുകളും</option>`:''}
-      ${sIds.map(sid=>`<option value="${sid}" ${sectorSelVal===sid?'selected':''}>${esc(S.sectors[sid].name)}</option>`).join('')}
-    </select></div>
     <div class="field"><label>പരിധി</label><select class="select" id="pScope">
-      <option value="allUnits" ${existing&&existing.scope==='allUnits'?'selected':''}>തിരഞ്ഞെടുത്ത സെക്ടറി(ന്റെ/കളു)ടെ എല്ലാ യൂണിറ്റുകളും</option>
-      <option value="sector" ${existing&&existing.scope==='sector'?'selected':''}>സെക്ടർ തലത്തിൽ മാത്രം</option>
+      ${sessScope==='division'? `<option value="division" ${existingScope==='division'?'selected':''}>★ ഡിവിഷൻ തലത്തിൽ മാത്രം (സെക്ടർ/യൂണിറ്റ് ഇല്ലാതെ)</option>`:''}
+      <option value="allUnits" ${existingScope==='allUnits'?'selected':''}>തിരഞ്ഞെടുത്ത സെക്ടറി(ന്റെ/കളു)ടെ എല്ലാ യൂണിറ്റുകളും</option>
+      <option value="sector" ${existingScope==='sector'?'selected':''}>സെക്ടർ തലത്തിൽ മാത്രം</option>
+    </select></div>
+    <div class="field" id="pSectorField"><label>സെക്ടർ</label><select class="select" id="pSector">
+      ${sessScope==='division' && sIds.length>1? `<option value="ALL" ${sectorSelVal==='ALL'?'selected':''}>★ എല്ലാ സെക്ടറുകളും</option>`:''}
+      ${sIds.map(sid=>`<option value="${sid}" ${sectorSelVal===sid?'selected':''}>${esc(S.sectors[sid].name)}</option>`).join('')}
     </select></div>
     <div class="row">
       <div class="field" style="flex:1"><label>തുടങ്ങുന്ന തീയതി</label><input class="input" type="date" id="pStart" value="${existing?existing.startDate:todayISO()}"></div>
       <div class="field" style="flex:1"><label>അവസാന തീയതി</label><input class="input" type="date" id="pEnd" value="${existing?existing.endDate:todayISO()}"></div>
     </div>
     <div class="field"><label>എങ്ങനെ നടപ്പിലാക്കണം (വിവരണം)</label><textarea id="pDesc">${esc(existing?existing.desc||'':'')}</textarea></div>
+    <div class="field"><label>താഴേക്കുള്ള നിർദ്ദേശങ്ങൾ / ചോദ്യങ്ങൾ (ഓപ്ഷണൽ — ഓരോന്നും ഒരു വരിയിൽ. ഉദാ: "നിർദ്ദേശം യൂണിറ്റിലേക്ക് കൈമാറിയോ?", "വാഹന സൗകര്യം ഏർപ്പെടുത്തിയോ?")</label>
+      <textarea id="pTasks" placeholder="ഓരോ വരിയിലും ഓരോ ചോദ്യം/നിർദ്ദേശം">${esc(taskText)}</textarea>
+    </div>
     <button class="btn btn-primary" data-action="save-program" data-pid="${existing?existing.id:''}">${existing?'അപ്ഡേറ്റ് ചെയ്യുക':'പ്രസിദ്ധീകരിക്കുക'}</button>
   `, {onMount:(root)=>{
     const inp = root.querySelector('#pCategory');
     inp.addEventListener('input', ()=>{
       root.querySelector('#pCategorySuggestions').innerHTML = categorySuggestionsHtml(inp.value);
     });
+    const scopeSel = root.querySelector('#pScope');
+    const sectorField = root.querySelector('#pSectorField');
+    const toggleSector=()=>{ sectorField.style.display = scopeSel.value==='division' ? 'none' : ''; };
+    scopeSel.addEventListener('change', toggleSector);
+    toggleSector();
   }});
 }
 function pickCategory(name){
@@ -891,22 +982,26 @@ function ensureCategory(name){
 function saveProgram(existingId){
   const title=document.getElementById('pTitle').value.trim();
   const categoryRaw=document.getElementById('pCategory').value.trim();
-  const sectorSel=document.getElementById('pSector').value;
-  const allSectors = sectorSel==='ALL';
-  const sectorId = allSectors? null : sectorSel;
   const scope=document.getElementById('pScope').value;
+  let sectorSel = scope==='division' ? '' : document.getElementById('pSector').value;
+  if(SESSION.scope==='sector' && scope!=='division') sectorSel = SESSION.sectorId; // sectors can only target their own units/sector
+  const allSectors = scope!=='division' && sectorSel==='ALL';
+  const sectorId = scope==='division' ? null : (allSectors? null : sectorSel);
   const startDate=document.getElementById('pStart').value;
   const endDate=document.getElementById('pEnd').value;
   const desc=document.getElementById('pDesc').value.trim();
-  if(!title||!sectorSel||!startDate||!endDate){toast('എല്ലാ വിവരങ്ങളും നൽകുക');return;}
+  const tasksText=document.getElementById('pTasks').value;
+  if(!title||!startDate||!endDate||(scope!=='division' && !sectorSel)){toast('എല്ലാ വിവരങ്ങളും നൽകുക');return;}
   const category = ensureCategory(categoryRaw);
   if(existingId && S.programs[existingId]){
     const p=S.programs[existingId];
-    Object.assign(p,{title,category,desc,scope,sectorId,allSectors,startDate,endDate});
+    const tasks = parseTasksPreserving(tasksText, p.tasks||[]);
+    Object.assign(p,{title,category,desc,scope,sectorId,allSectors,startDate,endDate,tasks});
     pushSoon(); closeModal(); UI.tab='programs'; UI.view=null; render(); toast('പദ്ധതി അപ്ഡേറ്റ് ചെയ്തു');
   } else {
+    const tasks = parseTasksPreserving(tasksText, []);
     const id=uid();
-    S.programs[id]={id,title,category,desc,scope,sectorId,allSectors,startDate,endDate,createdAt:Date.now(),createdBy:SESSION.name,completions:{}};
+    S.programs[id]={id,title,category,desc,scope,sectorId,allSectors,startDate,endDate,createdAt:Date.now(),createdBy:SESSION.name,createdByScope:SESSION.scope,tasks,completions:{}};
     pushSoon(); closeModal(); UI.tab='programs'; render(); toast('പദ്ധതി പ്രസിദ്ധീകരിച്ചു');
   }
 }
@@ -918,18 +1013,26 @@ function delProgram(pid){
 function programDetailView(pid){
   const p=S.programs[pid];
   if(!p) { UI.view=null; return programsView(); }
-  const sectorLabel = p.allSectors? '★ എല്ലാ സെക്ടറുകളും' : (S.sectors[p.sectorId]?S.sectors[p.sectorId].name:'');
+  const sectorLabel = p.scope==='division'? '★ ഡിവിഷൻ തലത്തിൽ' : (p.allSectors? '★ എല്ലാ സെക്ടറുകളും' : (S.sectors[p.sectorId]?S.sectors[p.sectorId].name:''));
   let body='';
-  if(p.scope==='allUnits'){
+  if(p.scope==='division'){
+    const c=p.completions&&p.completions['DIVISION'];
+    const done = c && c.date;
+    const can = SESSION.scope==='division';
+    body = `<div class="list-row">
+      <div><b>ഡിവിഷൻ</b>${done? `<div class="meta">പൂർത്തിയാക്കിയത്: ${fmtDate(c.date)}${c.note?' · '+esc(c.note):''}</div>`:''}</div>
+      ${done? `<span class="chip ok">പൂർത്തിയായി</span>` : (can? `<button class="btn btn-sm btn-primary" data-action="mark-done" data-pid="${pid}" data-uid="DIVISION">പൂർത്തിയായി രേഖപ്പെടുത്തുക</button>`:`<span class="chip danger">ബാക്കി</span>`)}
+    </div>`;
+  } else if(p.scope==='allUnits'){
     const sids=programSectorIds(p).sort((a,b)=>(S.sectors[a].order||0)-(S.sectors[b].order||0));
     body = sids.map(sid=>{
       const uids=Object.keys(S.units).filter(id=>S.units[id].sectorId===sid).sort((a,b)=>(S.units[a].order||0)-(S.units[b].order||0));
       const rows = uids.map(uid_=>{
-        const u=S.units[uid_]; const c=p.completions&&p.completions[uid_];
+        const u=S.units[uid_]; const c=p.completions&&p.completions[uid_]; const done=c&&c.date;
         const can = canEditUnit(uid_);
         return `<div class="list-row">
-          <div><b>${esc(u.name)}</b>${c? `<div class="meta">പൂർത്തിയാക്കിയത്: ${fmtDate(c.date)}${c.note?' · '+esc(c.note):''}</div>`:''}</div>
-          ${c? `<span class="chip ok">പൂർത്തിയായി</span>` : (can? `<button class="btn btn-sm btn-primary" data-action="mark-done" data-pid="${pid}" data-uid="${uid_}">പൂർത്തിയായി രേഖപ്പെടുത്തുക</button>`:`<span class="chip danger">ബാക്കി</span>`)}
+          <div><b>${esc(u.name)}</b>${done? `<div class="meta">പൂർത്തിയാക്കിയത്: ${fmtDate(c.date)}${c.note?' · '+esc(c.note):''}</div>`:''}</div>
+          ${done? `<span class="chip ok">പൂർത്തിയായി</span>` : (can? `<button class="btn btn-sm btn-primary" data-action="mark-done" data-pid="${pid}" data-uid="${uid_}">പൂർത്തിയായി രേഖപ്പെടുത്തുക</button>`:`<span class="chip danger">ബാക്കി</span>`)}
         </div>`;
       }).join('');
       return p.allSectors? `<div style="margin-bottom:6px"><div class="small muted" style="font-weight:700;margin:6px 0 2px">${esc(S.sectors[sid].name)}</div>${rows}</div>` : rows;
@@ -937,14 +1040,14 @@ function programDetailView(pid){
   } else {
     const sids=programSectorIds(p).sort((a,b)=>(S.sectors[a].order||0)-(S.sectors[b].order||0));
     body = sids.map(sid=>{
-      const c=p.completions&&p.completions[sid];
+      const c=p.completions&&p.completions[sid]; const done=c&&c.date;
       const can=canEditSector(sid);
-      return `<div class="list-row"><div><b>${esc(S.sectors[sid]?S.sectors[sid].name:'')}</b>${c? `<div class="meta">പൂർത്തിയാക്കിയത്: ${fmtDate(c.date)}${c.note?' · '+esc(c.note):''}</div>`:''}</div>
-        ${c? `<span class="chip ok">പൂർത്തിയായി</span>` : (can? `<button class="btn btn-sm btn-primary" data-action="mark-done" data-pid="${pid}" data-uid="${sid}">പൂർത്തിയായി രേഖപ്പെടുത്തുക</button>`:`<span class="chip danger">ബാക്കി</span>`)}
+      return `<div class="list-row"><div><b>${esc(S.sectors[sid]?S.sectors[sid].name:'')}</b>${done? `<div class="meta">പൂർത്തിയാക്കിയത്: ${fmtDate(c.date)}${c.note?' · '+esc(c.note):''}</div>`:''}</div>
+        ${done? `<span class="chip ok">പൂർത്തിയായി</span>` : (can? `<button class="btn btn-sm btn-primary" data-action="mark-done" data-pid="${pid}" data-uid="${sid}">പൂർത്തിയായി രേഖപ്പെടുത്തുക</button>`:`<span class="chip danger">ബാക്കി</span>`)}
       </div>`;
     }).join('');
   }
-  const canManage = SESSION.scope==='division';
+  const canManage = SESSION.scope==='division' || (SESSION.scope==='sector' && p.createdByScope==='sector' && p.sectorId===SESSION.sectorId);
   return `<div class="topbar"><button class="iconbtn" data-action="back-program">←</button><h2 style="font-size:16px">${esc(p.title)}</h2>
     ${canManage? `<div class="pill-grid"><button class="btn btn-sm btn-ghost" data-action="edit-program" data-id="${pid}">തിരുത്തുക</button><button class="btn btn-sm btn-danger" data-action="del-program" data-id="${pid}">നീക്കം</button></div>` : `<span></span>`}
   </div>
@@ -953,7 +1056,8 @@ function programDetailView(pid){
     <div class="small muted">${esc(sectorLabel)} · ${fmtDate(p.startDate)} → ${fmtDate(p.endDate)}</div>
     ${p.desc? `<p class="small" style="margin-top:8px">${esc(p.desc)}</p>`:''}
   </div>
-  <div class="card"><h3>സ്ഥിതി</h3>${body}</div>`;
+  <div class="card"><h3>സ്ഥിതി</h3>${body}</div>
+  ${taskChecklistHtml(p)}`;
 }
 function markDone(pid,unitId){
   const p=S.programs[pid]; if(!p) return;
@@ -978,7 +1082,9 @@ function confirmMarkDone(pid,unitId){
   const att={};
   document.querySelectorAll('[data-att]').forEach(cb=>{ if(cb.checked) att[cb.getAttribute('data-att')]=true; });
   p.completions=p.completions||{};
+  const prevTicks = (p.completions[unitId]&&p.completions[unitId].taskTicks) || undefined;
   p.completions[unitId]={date,note,attendance:att,markedBy:SESSION.name};
+  if(prevTicks) p.completions[unitId].taskTicks=prevTicks;
   pushSoon(); closeModal(); render(); toast('രേഖപ്പെടുത്തി');
 }
 
@@ -1189,6 +1295,18 @@ function wire(){
         break; }
       case 'download-report': window.__downloadReport && window.__downloadReport(t.getAttribute('data-kind')); break;
       case 'share-report': window.__shareReport && window.__shareReport(t.getAttribute('data-kind')); break;
+    }
+  });
+  document.addEventListener('change', (e)=>{
+    const t=e.target;
+    if(t.matches('[data-task-tick]')){
+      const pid=t.getAttribute('data-pid'), target=t.getAttribute('data-target'), taskId=t.getAttribute('data-task');
+      const p=S.programs[pid]; if(!p) return;
+      p.completions=p.completions||{};
+      p.completions[target]=p.completions[target]||{};
+      p.completions[target].taskTicks = p.completions[target].taskTicks||{};
+      p.completions[target].taskTicks[taskId] = t.checked;
+      pushSoon();
     }
   });
 }
